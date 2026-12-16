@@ -14,6 +14,9 @@ async function chooseCategory(category: CategoryChoice) {
   return accepted
 }
 
+// Runs on every update, so the start page knows when this phone was last in the lobby.
+watch(view, () => rememberLobby(code))
+
 useWakeLock(() => view.value?.phase === 'playing')
 
 // Each phase has its own background, so a glance at any phone tells you where the game is.

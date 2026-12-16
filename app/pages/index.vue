@@ -4,6 +4,21 @@ const code = ref('')
 const error = ref('')
 const busy = ref(false)
 
+const recent = ref<string | null>(null)
+onMounted(async () => {
+  recent.value = lastLobby()
+  if (!recent.value) return
+  try {
+    await $fetch(`/api/lobbies/${recent.value}`)
+  }
+  catch (e) {
+    // Only if it is really gone. With a bad connection it may well still exist.
+    if ((e as { statusCode?: number }).statusCode !== 404) return
+    forgetLobby()
+    recent.value = null
+  }
+})
+
 async function enter(path: string, body: object = {}) {
   if (busy.value) return
   busy.value = true
@@ -42,6 +57,8 @@ function onCode(event: Event) {
       <h1 class="title">Imposter</h1>
       <p class="lead">Everyone knows the word. Except the spy.</p>
     </header>
+
+    <NuxtLink v-if="recent" :to="`/lobby/${recent}`" class="button outlined">Back to lobby {{ recent }}</NuxtLink>
 
     <form class="stack" @submit.prevent="join">
       <label>
