@@ -1,12 +1,24 @@
 <script setup lang="ts">
 import type { CategoryChoice } from '#shared/types/game'
 
+definePageMeta({
+  // One page for all of these, so the connection to the lobby stays up. See useCategoryRoute.
+  path: '/lobby/:code/:screen(category)?/:category?',
+  key: route => String(route.params.code),
+})
+
 const code = normalizeCode(String(useRoute().params.code))
 const { status, view, online, error, busy, clockOffset, refresh, act, leave } = useLobby(code)
 const now = useServerNow(clockOffset)
 const { name, save } = usePlayerName()
 
 const isOwner = computed(() => view.value?.ownerId === view.value?.you)
+
+// The category screens are only for the host, and only between rounds.
+const { isOpen: choosingCategory, backToLobby } = useCategoryRoute(code)
+watchEffect(() => {
+  if (choosingCategory.value && view.value && !(isOwner.value && view.value.phase === 'lobby')) backToLobby()
+})
 
 async function chooseCategory(category: CategoryChoice) {
   const accepted = await act({ type: 'category', category })
@@ -76,7 +88,7 @@ async function join() {
   </main>
 
   <div v-else-if="view" class="live">
-    <header class="topbar">
+    <header v-if="!choosingCategory" class="topbar">
       <span>{{ view.phase === 'lobby' ? 'Imposter' : `Lobby ${view.code}` }}</span>
       <ConfirmButton class="text-button" label="Leave" confirm-label="Really leave?" @confirm="leave" />
     </header>

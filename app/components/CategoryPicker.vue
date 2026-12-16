@@ -2,26 +2,24 @@
 import type { Category, CategoryChoice, WordEntry } from '#shared/types/game'
 
 const props = defineProps<{
+  code: string
   /** Id of the category the lobby is using. */
   current: string
   disabled: boolean
   choose: (category: CategoryChoice) => Promise<boolean>
 }>()
 
-const dialog = useTemplateRef<HTMLDialogElement>('dialog')
+const { isOpen, openId, openCategory, backToList, backToLobby } = useCategoryRoute(props.code)
 const own = ref<Category[]>([])
 const builtIn = ref<Category[]>([])
-/** The category that is open, or null while the list is showing. */
-const openId = ref<string | null>(null)
 const editing = computed(() => own.value.find(c => c.id === openId.value))
 /** Built-in categories can be looked at, but only a copy can be changed. */
 const viewing = computed(() => builtIn.value.find(c => c.id === openId.value))
 const error = ref('')
 
-async function open() {
+watch(isOpen, async (open) => {
+  if (!open) return
   own.value = loadOwnCategories()
-  show(null)
-  dialog.value?.showModal()
   if (builtIn.value.length) return
   try {
     builtIn.value = await $fetch<Category[]>('/api/categories')
@@ -29,35 +27,34 @@ async function open() {
   catch (e) {
     error.value = errorMessage(e)
   }
-}
-defineExpose({ open })
+}, { immediate: true })
 
-/** Opens one category, or the list when there is none. */
-function show(id: string | null) {
-  openId.value = id
+watch([isOpen, openId], () => {
   error.value = ''
-  openWord.value = null
-  wordError.value = ''
-  dialog.value?.scrollTo(0, 0)
-}
+  toggleForm(null)
+})
 
 async function pick(category: Category) {
   // Nothing to play yet, so help them fill it.
-  if (!category.words.length) return show(category.id)
+  if (!category.words.length) return openCategory(category.id)
   error.value = ''
   const isOwn = category.id.startsWith(OWN_CATEGORY_PREFIX)
-  if (await props.choose(isOwn ? category : { id: category.id })) dialog.value?.close()
+  if (await props.choose(isOwn ? category : { id: category.id })) {
+    // They may have gone back on their own by now.
+    if (isOpen.value) backToLobby()
+  }
   else error.value = 'That did not work. Try again.'
 }
 
-function create(name: string, words: WordEntry[] = []) {
+function create(name: string, words: WordEntry[] = [], options?: { replace: boolean }) {
   const category = newCategory(name.slice(0, MAX_CATEGORY_NAME_LENGTH).trim(), words.map(w => ({ ...w })))
   own.value = [category, ...own.value]
   saveOwnCategories(own.value)
-  show(category.id)
+  openCategory(category.id, options)
 }
 
-const duplicate = (category: Category) => create(`My ${category.name}`, category.words)
+// Takes the original's place, so going back from the copy leads to the list.
+const duplicate = (category: Category) => create(`My ${category.name}`, category.words, { replace: true })
 
 // ---- Editing ----
 // Edits are saved on the phone at once. If the lobby uses the category, it gets them as soon as it is free.
@@ -93,7 +90,7 @@ function removeCategory() {
   own.value = own.value.filter(c => c.id !== id)
   saveOwnCategories(own.value)
   if (id === props.current) unsent.value = true
-  show(null)
+  backToList()
 }
 
 /** The word whose form is open, NEW_WORD for the empty form, or null when all are closed. */
@@ -137,23 +134,23 @@ const countText = (n: number) => n === 1 ? '1 word' : `${n} words`
 </script>
 
 <template>
-  <dialog ref="dialog" class="sheet" aria-labelledby="category-title">
+  <main v-if="isOpen" class="sheet" aria-labelledby="category-title">
     <div v-if="!editing && !viewing" class="screen">
       <header class="sheet-head">
-        <h2 id="category-title" class="message">Pick a category</h2>
-        <button type="button" class="text-button" @click="dialog?.close()">Close</button>
+        <h1 id="category-title" class="message">Pick a category</h1>
+        <button type="button" class="text-button" @click="backToLobby">Back</button>
       </header>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
 
       <section>
-        <h3>Yours</h3>
+        <h2>Yours</h2>
         <ul class="tiles">
           <li v-for="category in own" :key="category.id" class="tile" :class="{ current: category.id === current }">
             <button type="button" class="tile-pick" :aria-pressed="category.id === current" :disabled="disabled" @click="pick(category)">
               <strong>{{ category.name }}</strong>
               <span>{{ category.words.length ? countText(category.words.length) : 'No words yet' }}</span>
             </button>
-            <button type="button" class="tile-action" :aria-label="`Edit words in ${category.name}`" @click="show(category.id)">Edit words</button>
+            <button type="button" class="tile-action" :aria-label="`Edit words in ${category.name}`" @click="openCategory(category.id)">Edit words</button>
           </li>
           <li class="tile new">
             <button type="button" class="tile-pick" @click="create('New category')"><strong>+ New category</strong></button>
@@ -162,14 +159,14 @@ const countText = (n: number) => n === 1 ? '1 word' : `${n} words`
       </section>
 
       <section>
-        <h3>Built-in</h3>
+        <h2>Built-in</h2>
         <ul class="tiles">
           <li v-for="category in builtIn" :key="category.id" class="tile" :class="{ current: category.id === current }">
             <button type="button" class="tile-pick" :aria-pressed="category.id === current" :disabled="disabled" @click="pick(category)">
               <strong>{{ category.name }}</strong>
               <span>{{ countText(category.words.length) }}</span>
             </button>
-            <button type="button" class="tile-action" :aria-label="`See words in ${category.name}`" @click="show(category.id)">See words</button>
+            <button type="button" class="tile-action" :aria-label="`See words in ${category.name}`" @click="openCategory(category.id)">See words</button>
           </li>
         </ul>
       </section>
@@ -177,14 +174,14 @@ const countText = (n: number) => n === 1 ? '1 word' : `${n} words`
 
     <div v-else-if="viewing" class="screen">
       <header class="sheet-head">
-        <h2 id="category-title" class="message">{{ viewing.name }}</h2>
-        <button type="button" class="text-button" @click="show(null)">Back</button>
+        <h1 id="category-title" class="message">{{ viewing.name }}</h1>
+        <button type="button" class="text-button" @click="backToList">Back</button>
       </header>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
 
       <section>
         <div class="sheet-head">
-          <h3>{{ countText(viewing.words.length) }}</h3>
+          <h2>{{ countText(viewing.words.length) }}</h2>
           <button type="button" class="text-button" :aria-pressed="showHints" @click="showHints = !showHints">
             {{ showHints ? 'Hide hints' : 'Show hints' }}
           </button>
@@ -205,8 +202,8 @@ const countText = (n: number) => n === 1 ? '1 word' : `${n} words`
 
     <div v-else-if="editing" class="screen">
       <header class="sheet-head">
-        <h2 id="category-title" class="message">Edit category</h2>
-        <button type="button" class="text-button" @click="show(null)">Back</button>
+        <h1 id="category-title" class="message">Edit category</h1>
+        <button type="button" class="text-button" @click="backToList">Back</button>
       </header>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
 
@@ -217,7 +214,7 @@ const countText = (n: number) => n === 1 ? '1 word' : `${n} words`
 
       <section>
         <div class="sheet-head">
-          <h3>{{ countText(editing.words.length) }}</h3>
+          <h2>{{ countText(editing.words.length) }}</h2>
           <button v-if="editing.words.length" type="button" class="text-button" :aria-pressed="showHints" @click="showHints = !showHints">
             {{ showHints ? 'Hide hints' : 'Show hints' }}
           </button>
@@ -244,5 +241,5 @@ const countText = (n: number) => n === 1 ? '1 word' : `${n} words`
         <button type="button" class="button primary" :disabled="disabled || !editing.words.length" @click="pick(editing)">Play this category</button>
       </footer>
     </div>
-  </dialog>
+  </main>
 </template>

@@ -7,7 +7,7 @@ const emit = defineEmits<{ act: [action: LobbyAction] }>()
 const missing = computed(() => Math.max(0, MIN_PLAYERS - props.view.players.length))
 const ownerName = computed(() => props.view.players.find(p => p.id === props.view.ownerId)?.name)
 
-const picker = useTemplateRef<{ open: () => void }>('picker')
+const { isOpen: choosingCategory, openList } = useCategoryRoute(props.view.code)
 
 const copyLabel = ref('Copy invite link')
 // Inviting is the host's first job, so the button stands out until that is done. Remembered between rounds.
@@ -29,7 +29,7 @@ function change(settings: Partial<LobbyView['settings']>) {
 </script>
 
 <template>
-  <main class="screen">
+  <main v-if="!choosingCategory" class="screen">
     <section class="code-block">
       <h1>Lobby code</h1>
       <p class="code" :aria-label="view.code.split('').join(' ')">{{ view.code }}</p>
@@ -67,7 +67,7 @@ function change(settings: Partial<LobbyView['settings']>) {
         <span>Category</span>
         <span class="category-summary">
           {{ view.category.name }}
-          <button v-if="isOwner" type="button" class="text-button" aria-label="Change category" @click="picker?.open()">Change</button>
+          <button v-if="isOwner" type="button" class="text-button" aria-label="Change category" @click="openList">Change</button>
         </span>
       </div>
       <div>
@@ -87,8 +87,6 @@ function change(settings: Partial<LobbyView['settings']>) {
 
     <PossibleWords v-if="view.possibleWords" :words="view.possibleWords" />
 
-    <CategoryPicker v-if="isOwner" ref="picker" :current="view.category.id" :disabled="busy" :choose="chooseCategory" />
-
     <footer class="actions">
       <p v-if="missing" class="note">
         {{ missing === 1 ? '1 more player needed' : `${missing} more players needed` }}
@@ -99,4 +97,7 @@ function change(settings: Partial<LobbyView['settings']>) {
       </button>
     </footer>
   </main>
+
+  <!-- Always there, so edits still reach the lobby after going back. -->
+  <CategoryPicker v-if="isOwner" :code="view.code" :current="view.category.id" :disabled="busy" :choose="chooseCategory" />
 </template>

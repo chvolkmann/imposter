@@ -177,17 +177,7 @@ input {
 .category-summary { text-align: right; display: flex; align-items: center; gap: .75rem; }
 
 /* Category picker */
-.sheet {
-  width: 100%;
-  max-width: none;
-  height: 100dvh;
-  max-height: none;
-  margin: 0;
-  padding: env(safe-area-inset-top) 0 0;
-  border: 0;
-  background: var(--bg);
-  color: var(--fg);
-}
+.sheet { flex: 1; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; }
 .sheet .text-button { flex: none; }
 .sheet .screen { gap: 1.5rem; }
