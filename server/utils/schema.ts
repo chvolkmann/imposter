@@ -1,5 +1,4 @@
 import type postgres from 'postgres'
-import type { Lobby } from './game'
 
 /*
  * lobbies ─┬─ players          who is in the lobby now
@@ -19,6 +18,7 @@ const TABLES = `
     phase text not null check (phase in ('lobby', 'playing', 'reveal')),
     minutes int not null check (minutes > 0),
     spies int not null check (spies > 0),
+    show_words boolean not null default true,
     category_id text not null,
     category_name text,
     created_at timestamptz not null default now(),
@@ -91,40 +91,27 @@ const TABLES = `
   alter table imposter.round_players enable row level security;
 `
 
-/** Creates the tables if they are missing. */
-export async function createSchema(
-  db: postgres.Sql,
-  insertLobby: (sql: postgres.TransactionSql, lobby: Lobby) => Promise<unknown>,
-) {
-  const exists = async (sql: postgres.Sql | postgres.TransactionSql, table: string) => {
-    // Not to_regclass: it may answer from a cache that has missed what another instance just created.
+/** Creates the tables if they are missing, or brings older ones up to date. */
+export async function createSchema(db: postgres.Sql) {
+  // Not to_regclass: it may answer from a cache that has missed what another instance just created.
+  const hasColumn = async (sql: postgres.Sql | postgres.TransactionSql, table: string, column: string) => {
     const [row] = await sql<{ exists: boolean }[]>`
-      select exists (select 1 from pg_tables where schemaname = 'imposter' and tablename = ${table}) as exists`
+      select exists (select 1 from information_schema.columns
+        where table_schema = 'imposter' and table_name = ${table} and column_name = ${column}) as exists`
     return row!.exists
   }
-  if (await exists(db, 'players')) return
+  // The latest addition. If it is there, so is everything else.
+  if (await hasColumn(db, 'lobbies', 'show_words')) return
 
   await db.begin(async (sql) => {
     // Two instances may start at the same moment.
     await sql`select pg_advisory_xact_lock(727473)`
-    if (await exists(sql, 'players')) return
-
+    if (await hasColumn(sql, 'players', 'id')) {
+      await sql`alter table imposter.lobbies add column if not exists show_words boolean not null default true`
+      return
+    }
     // A schema of its own, because Supabase publishes tables in "public" through its web API.
     await sql`create schema if not exists imposter`
-    // The first version kept each lobby as JSON in a single table. Carry those lobbies over.
-    let old: { state: OldLobby }[] = []
-    if (await exists(sql, 'lobbies')) {
-      await sql`lock table imposter.lobbies`
-      old = await sql<{ state: OldLobby }[]>`select state from imposter.lobbies`
-      await sql`drop table imposter.lobbies`
-    }
     await sql.unsafe(TABLES)
-    for (const { state } of old) {
-      await insertLobby(sql, { ...state, round: state.round && { ...state.round, word: state.round.entry.word } })
-    }
   })
-}
-
-type OldLobby = Omit<Lobby, 'round'> & {
-  round: (Omit<NonNullable<Lobby['round']>, 'word'> & { entry: { word: string } }) | null
 }

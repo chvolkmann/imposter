@@ -7,13 +7,6 @@ const emit = defineEmits<{ act: [action: LobbyAction] }>()
 const missing = computed(() => Math.max(0, MIN_PLAYERS - props.view.players.length))
 const ownerName = computed(() => props.view.players.find(p => p.id === props.view.ownerId)?.name)
 
-// Long lists start shortened, so they do not bury the rest of the lobby.
-const WORDS_SHOWN = 30
-const showAll = ref(false)
-watch(() => props.view.category.id, () => { showAll.value = false })
-const words = computed(() => props.view.possibleWords ?? [])
-const shownWords = computed(() => showAll.value ? words.value : words.value.slice(0, WORDS_SHOWN))
-
 const picker = useTemplateRef<{ open: () => void }>('picker')
 
 const copyLabel = ref('Copy invite link')
@@ -74,17 +67,22 @@ function change(settings: Partial<LobbyView['settings']>) {
           <button v-if="isOwner" type="button" class="text-button" aria-label="Change category" @click="picker?.open()">Change</button>
         </span>
       </div>
+      <div>
+        <div class="stepper">
+          <span id="show-words">Spy can see possible words</span>
+          <button
+            v-if="isOwner" type="button" class="switch" role="switch" aria-labelledby="show-words"
+            :aria-checked="view.settings.showWords" :disabled="busy" @click="change({ showWords: !view.settings.showWords })"
+          />
+          <span v-else>{{ view.settings.showWords ? 'Yes' : 'No' }}</span>
+        </div>
+        <p class="setting-note">
+          {{ view.settings.showWords ? 'Everyone sees the list, also during the round.' : 'The list is hidden from everyone, as anyone could be the spy.' }}
+        </p>
+      </div>
     </section>
 
-    <section>
-      <h2>Possible words <span class="count">{{ words.length }}</span></h2>
-      <ul class="chips small">
-        <li v-for="word in shownWords" :key="word" class="chip">{{ word }}</li>
-      </ul>
-      <button v-if="shownWords.length < words.length" type="button" class="text-button" @click="showAll = true">
-        Show all {{ words.length }} words
-      </button>
-    </section>
+    <PossibleWords v-if="view.possibleWords" :words="view.possibleWords" />
 
     <CategoryPicker v-if="isOwner" ref="picker" :current="view.category.id" :disabled="busy" :choose="chooseCategory" />
 

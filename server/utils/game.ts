@@ -129,7 +129,7 @@ export function createLobby(nameInput: unknown, categoryInput: unknown = DEFAULT
     version: 1,
     ownerId: owner.id,
     players: [owner],
-    settings: { minutes: 5, spies: 1 },
+    settings: { minutes: 5, spies: 1, showWords: true },
     category: storedCategory(categoryInput),
     phase: 'lobby',
     round: null,
@@ -177,7 +177,7 @@ export function act(lobby: Lobby, token: string | undefined, action: LobbyAction
     case 'settings':
       requireOwner(lobby, player)
       if (lobby.phase === 'playing') throw new GameError(409, 'Settings are locked during a round.')
-      updateSettings(lobby, action.minutes, action.spies)
+      updateSettings(lobby, action)
       break
     case 'category':
       requireOwner(lobby, player)
@@ -235,10 +235,10 @@ export function viewOf(lobby: Lobby, token: string | undefined): LobbyView {
     ownerAway: !isOnline(owner),
     phase,
     players: lobby.players.map(p => ({ id: p.id, name: p.name, connected: isOnline(p) })),
-    settings: { minutes: lobby.settings.minutes, spies: effectiveSpies(lobby) },
+    settings: { ...lobby.settings, spies: effectiveSpies(lobby) },
     maxSpies: maxSpiesFor(lobby.players.length),
     category: { id: category.id, name: category.name },
-    possibleWords: phase === 'lobby' ? category.words.map(w => w.word) : null,
+    possibleWords: phase !== 'reveal' && lobby.settings.showWords ? category.words.map(w => w.word) : null,
     round: round && phase === 'playing'
       ? {
           number: round.number,
@@ -306,13 +306,14 @@ function endRound(lobby: Lobby, endedBy: 'timer' | 'owner') {
   lobby.phase = 'reveal'
 }
 
-function updateSettings(lobby: Lobby, minutes: unknown, spies: unknown) {
+function updateSettings(lobby: Lobby, { minutes, spies, showWords }: Partial<Record<keyof Settings, unknown>>) {
   const inRange = (n: unknown, min: number, max: number): n is number =>
     Number.isInteger(n) && (n as number) >= min && (n as number) <= max
-  if (!inRange(minutes, MIN_MINUTES, MAX_MINUTES) || !inRange(spies, 1, maxSpiesFor(lobby.players.length))) {
+  if (!inRange(minutes, MIN_MINUTES, MAX_MINUTES) || !inRange(spies, 1, maxSpiesFor(lobby.players.length))
+    || typeof showWords !== 'boolean') {
     throw new GameError(400, 'Those settings are not possible.')
   }
-  lobby.settings = { minutes, spies }
+  lobby.settings = { minutes, spies, showWords }
 }
 
 /** May leave the lobby without players, in which case it should be deleted. */

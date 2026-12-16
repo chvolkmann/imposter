@@ -158,6 +158,21 @@ input {
 .stepper small { margin-left: .2em; }
 .stepper-control button { width: 2.75rem; height: 2.75rem; border: 2px solid var(--fg); border-radius: .75rem; background: transparent; font-size: 1.375rem; line-height: 1; }
 
+.setting-note { font-size: .9375rem; opacity: .75; max-width: 34ch; }
+.switch { flex: none; width: 3.5rem; height: 2.75rem; padding: .375rem 0; border: 0; background: none; }
+.switch::before {
+  content: '';
+  display: block;
+  height: 2rem;
+  border: 2px solid var(--fg);
+  border-radius: 1rem;
+  background: radial-gradient(circle at .875rem 50%, var(--fg) .5625rem, transparent .625rem);
+}
+.switch[aria-checked='true']::before {
+  border-color: var(--accent);
+  background: radial-gradient(circle at calc(100% - .875rem) 50%, var(--accent-fg) .5625rem, transparent .625rem) var(--accent);
+}
+
 .category-summary { text-align: right; display: flex; align-items: center; gap: .75rem; }
 
 /* Category picker */
@@ -223,11 +238,12 @@ input {
 .delete { justify-self: start; align-self: start; color: var(--error); }
 .empty { margin-top: .375rem; }
 
-/* With many players the list scrolls, but Start stays in reach */
-.phase-lobby .live .actions { position: sticky; bottom: 0; padding: .75rem 0 calc(.75rem + env(safe-area-inset-bottom)); margin-bottom: -1.25rem; background: var(--bg); }
+/* Long lists scroll, but the main button stays in reach */
+:is(.phase-lobby, .phase-playing) .live .actions { position: sticky; bottom: 0; padding: .75rem 0 calc(.75rem + env(safe-area-inset-bottom)); margin-bottom: -1.25rem; background: var(--bg); }
 
 /* Round */
 .round { gap: 1.5rem; }
+.round .chip { background: var(--card); }
 .timer { display: flex; justify-content: center; font: 400 clamp(4.5rem, 25vw, 7rem)/1 var(--display); }
 /* Fixed-width digits, so the clock does not jitter every second */
 .timer span { width: .78em; text-align: center; }

@@ -56,6 +56,9 @@ const spyText = computed(() =>
       <p>{{ spyText }}</p>
     </section>
 
+    <!-- On every phone, not just the spy's, so it gives nobody away. -->
+    <PossibleWords v-if="view.possibleWords" :words="view.possibleWords" />
+
     <footer v-if="isOwner" class="actions">
       <ConfirmButton
         class="button quiet" label="End round" confirm-label="Tap again to reveal the spy"

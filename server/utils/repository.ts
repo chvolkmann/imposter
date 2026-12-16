@@ -64,6 +64,7 @@ interface LobbyRow {
   phase: Lobby['phase']
   minutes: number
   spies: number
+  show_words: boolean
   category_id: string
   category_name: string | null
   players: { id: string, token: string, name: string, last_seen: string }[]
@@ -140,7 +141,7 @@ export class PostgresRepository implements LobbyRepository {
 
   /** Creates the tables on first use, so a new database needs no manual setup. */
   private prepare() {
-    this.ready ??= createSchema(this.sql, insertLobby).catch((error) => {
+    this.ready ??= createSchema(this.sql).catch((error) => {
       this.ready = null
       throw error
     })
@@ -151,7 +152,8 @@ export class PostgresRepository implements LobbyRepository {
 /** One statement, so all parts are from the same moment. */
 async function selectLobby(sql: Sql, code: string): Promise<Lobby | null> {
   const [row] = await sql<LobbyRow[]>`
-    select l.code, l.channel, l.version, l.owner_id, l.phase, l.minutes, l.spies, l.category_id, l.category_name,
+    select l.code, l.channel, l.version, l.owner_id, l.phase, l.minutes, l.spies, l.show_words,
+      l.category_id, l.category_name,
       (select coalesce(jsonb_agg(p order by p.seat), '[]')
         from imposter.players p where p.lobby_code = l.code) as players,
       (select coalesce(jsonb_agg(w order by w.position), '[]')
@@ -172,7 +174,7 @@ async function selectLobby(sql: Sql, code: string): Promise<Lobby | null> {
     version: row.version,
     ownerId: row.owner_id,
     players: row.players.map(p => ({ id: p.id, token: p.token, name: p.name, lastSeen: Date.parse(p.last_seen) })),
-    settings: { minutes: row.minutes, spies: row.spies },
+    settings: { minutes: row.minutes, spies: row.spies, showWords: row.show_words },
     category: row.category_name === null
       ? { id: row.category_id }
       : { id: row.category_id, name: row.category_name, words: row.words.map(({ word, hints }) => ({ word, hints })) },
@@ -193,9 +195,10 @@ async function selectLobby(sql: Sql, code: string): Promise<Lobby | null> {
 /** Returns false if the code is already taken. */
 async function insertLobby(sql: Sql, lobby: Lobby) {
   const rows = await sql`
-    insert into imposter.lobbies (code, channel, version, owner_id, phase, minutes, spies, category_id, category_name)
+    insert into imposter.lobbies (code, channel, version, owner_id, phase, minutes, spies, show_words, category_id, category_name)
     values (${lobby.code}, ${lobby.channel}, ${lobby.version}, ${lobby.ownerId}, ${lobby.phase},
-      ${lobby.settings.minutes}, ${lobby.settings.spies}, ${lobby.category.id}, ${ownCategoryName(lobby)})
+      ${lobby.settings.minutes}, ${lobby.settings.spies}, ${lobby.settings.showWords},
+      ${lobby.category.id}, ${ownCategoryName(lobby)})
     on conflict (code) do nothing returning code`
   if (!rows.length) return false
   await saveParts(sql, lobby, null)
@@ -205,7 +208,7 @@ async function insertLobby(sql: Sql, lobby: Lobby) {
 async function updateLobby(sql: Sql, lobby: Lobby, before: Lobby) {
   await sql`
     update imposter.lobbies set version = ${lobby.version}, owner_id = ${lobby.ownerId}, phase = ${lobby.phase},
-      minutes = ${lobby.settings.minutes}, spies = ${lobby.settings.spies},
+      minutes = ${lobby.settings.minutes}, spies = ${lobby.settings.spies}, show_words = ${lobby.settings.showWords},
       category_id = ${lobby.category.id}, category_name = ${ownCategoryName(lobby)}, updated_at = now()
     where code = ${lobby.code}`
   await saveParts(sql, lobby, before)

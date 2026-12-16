@@ -7,7 +7,7 @@ A party game for phones, built with Nuxt 4. Everyone gets the same word except t
 1. One person opens a lobby and becomes the host.
 2. Everyone else joins with the 4-letter code or the invite link.
 3. The host picks a category, such as locations, countries or movies. They can also create their own, or duplicate a built-in one and change it. Own categories are saved on the phone they were made on. A word can have up to 5 hints, and each spy gets one at random.
-4. The host picks the round length and number of spies, then starts (3 to 20 players).
+4. The host picks the round length, the number of spies and whether spies can see the list of possible words, then starts (3 to 20 players). Since anyone could be the spy, the list shows for everyone or for no one.
 5. Each player taps their card to see the word, or that they are the spy plus a hint.
 6. When time runs out, or the host ends the round, everyone sees the spies and the word.
 7. The host starts a new round or goes back to the lobby.

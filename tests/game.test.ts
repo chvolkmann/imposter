@@ -54,7 +54,7 @@ describe('dealing a round', () => {
   it('gives everyone the word except the spies, who only get the hint', () => {
     for (let i = 0; i < 50; i++) {
       const { store, players, owner } = setup(5)
-      store.act(owner.token, { type: 'settings', minutes: 5, spies: 2 })
+      store.act(owner.token, { type: 'settings', minutes: 5, spies: 2, showWords: true })
       store.act(owner.token, { type: 'start' })
 
       const roles = players.map(p => p.view.round!.role)
@@ -65,7 +65,8 @@ describe('dealing a round', () => {
       const [word] = [...words]
       const entry = WORDS.find(w => w.word === word)!
       for (const { view } of players) {
-        const json = JSON.stringify(view)
+        // The list of possible words is the same for everyone, so it gives nothing away.
+        const json = JSON.stringify({ ...view, possibleWords: null })
         expect(view.reveal).toBeNull()
         if (view.round!.role.kind === 'spy') {
           expect(entry.hints).toContain(view.round!.role.hint)
@@ -151,7 +152,7 @@ describe('categories', () => {
     for (let i = 1; i < played.length; i++) expect(played[i]).not.toBe(played[i - 1])
   })
 
-  it('shows everyone the words without hints, but only in the lobby', () => {
+  it('shows everyone the same words without hints, in the lobby and during the round', () => {
     const { store, players, owner } = setup(3)
     store.act(owner.token, { type: 'category', category: own })
     for (const { view } of players) {
@@ -160,9 +161,20 @@ describe('categories', () => {
       expect(JSON.stringify(view)).not.toContain('Up north')
     }
     store.act(owner.token, { type: 'start' })
-    for (const { view } of players) expect(view.possibleWords).toBeNull()
+    for (const { view } of players) expect(view.possibleWords).toEqual(['Grandma', 'Oslo'])
     store.act(owner.token, { type: 'stop' })
     for (const { view } of players) expect(view.possibleWords).toBeNull()
+  })
+
+  it('never sends the words to anyone if the host hides them from spies', () => {
+    const { store, players, owner } = setup(3)
+    const hide = { type: 'settings', minutes: 5, spies: 1, showWords: false } as const
+    expect(() => store.act(players[1]!.token, hide)).toThrow('Only the host')
+    store.act(owner.token, hide)
+    for (const { view } of players) expect(view).toMatchObject({ possibleWords: null, settings: { showWords: false } })
+    store.act(owner.token, { type: 'start' })
+    for (const { view } of players) expect(view.possibleWords).toBeNull()
+    expect(() => store.act(owner.token, { ...hide, showWords: true })).toThrow('locked')
   })
 
   it('rejects bad categories, changes by guests and changes mid-round', () => {
@@ -209,7 +221,7 @@ describe('several hints', () => {
   it('gives several spies different hints', () => {
     const { store, owner } = setup(5)
     store.act(owner.token, { type: 'category', category })
-    store.act(owner.token, { type: 'settings', minutes: 5, spies: 2 })
+    store.act(owner.token, { type: 'settings', minutes: 5, spies: 2, showWords: true })
     for (let i = 0; i < 30; i++) {
       store.act(owner.token, { type: 'start' })
       store.act(owner.token, { type: 'stop' })
@@ -221,7 +233,7 @@ describe('several hints', () => {
 describe('ending a round', () => {
   it('reveals the word and spies to everyone when time runs out', () => {
     const { store, players, owner } = setup(3)
-    store.act(owner.token, { type: 'settings', minutes: 1, spies: 1 })
+    store.act(owner.token, { type: 'settings', minutes: 1, spies: 1, showWords: true })
     store.act(owner.token, { type: 'start' })
     const spy = players.findIndex(p => p.view.round!.role.kind === 'spy')
 
@@ -301,9 +313,9 @@ describe('the lobby', () => {
 
   it('rejects impossible settings and lowers the spy count when players leave', () => {
     const { store, players, owner } = setup(5)
-    expect(() => store.act(owner.token, { type: 'settings', minutes: 5, spies: 3 })).toThrow()
-    expect(() => store.act(owner.token, { type: 'settings', minutes: 0.5, spies: 1 })).toThrow()
-    store.act(owner.token, { type: 'settings', minutes: 5, spies: 2 })
+    expect(() => store.act(owner.token, { type: 'settings', minutes: 5, spies: 3, showWords: true })).toThrow()
+    expect(() => store.act(owner.token, { type: 'settings', minutes: 0.5, spies: 1, showWords: true })).toThrow()
+    store.act(owner.token, { type: 'settings', minutes: 5, spies: 2, showWords: true })
     store.act(players[4]!.token, { type: 'leave' })
     expect(owner.view.settings.spies).toBe(1)
   })

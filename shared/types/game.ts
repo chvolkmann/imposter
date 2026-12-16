@@ -3,6 +3,8 @@ export type Phase = 'lobby' | 'playing' | 'reveal'
 export interface Settings {
   minutes: number
   spies: number
+  /** Whether the spies, and so everyone, can see the list of possible words. */
+  showWords: boolean
 }
 
 export interface WordEntry {
@@ -61,7 +63,10 @@ export interface LobbyView {
   settings: Settings
   maxSpies: number
   category: { id: string, name: string }
-  /** The category's words without hints. Only in the lobby, so a spy cannot look them up mid-round. */
+  /**
+   * The category's words without hints, in the lobby and during the round. Null for everyone if the host
+   * hides them from spies: in the lobby anyone could become the spy, and in a round it would expose them.
+   */
   possibleWords: string[] | null
   round: RoundView | null
   reveal: RevealView | null
@@ -79,7 +84,7 @@ export type LobbyAction =
   | { type: 'start' }
   | { type: 'stop' }
   | { type: 'toLobby' }
-  | { type: 'settings', minutes: number, spies: number }
+  | { type: 'settings' } & Settings
   | { type: 'category', category: CategoryChoice }
   | { type: 'remove', playerId: string }
   | { type: 'claimOwner' }

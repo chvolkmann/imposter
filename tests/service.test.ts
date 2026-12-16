@@ -47,7 +47,7 @@ describe.each(repositories)('the service with %s', (_, open) => {
     const words = [{ word: 'Oslo', hints: ['Up north', '"Quoted", {odd}'] }, { word: 'Grandma', hints: ['Family'] }]
     const steps: [number, LobbyAction][] = [
       [0, { type: 'category', category: { id: 'own-1', name: 'Ours', words } }],
-      [0, { type: 'settings', minutes: 7, spies: 2 }],
+      [0, { type: 'settings', minutes: 7, spies: 2, showWords: false }],
       [0, { type: 'start' }],
       [4, { type: 'leave' }],
       [0, { type: 'stop' }],
@@ -83,7 +83,7 @@ describe.each(repositories)('the service with %s', (_, open) => {
     expect(before).toBe(1)
     await game.view(code, tokens[0])
     expect(announced).toHaveLength(before)
-    await game.act(code, tokens[0], { type: 'settings', minutes: 3, spies: 1 })
+    await game.act(code, tokens[0], { type: 'settings', minutes: 3, spies: 1, showWords: true })
     expect(announced).toHaveLength(before + 1)
   })
 
