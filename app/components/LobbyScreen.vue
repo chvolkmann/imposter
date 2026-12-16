@@ -10,10 +10,13 @@ const ownerName = computed(() => props.view.players.find(p => p.id === props.vie
 const picker = useTemplateRef<{ open: () => void }>('picker')
 
 const copyLabel = ref('Copy invite link')
+// Inviting is the host's first job, so the button stands out until that is done. Remembered between rounds.
+const invited = useState(`invited-${props.view.code}`, () => false)
 let copyTimer: ReturnType<typeof setTimeout>
 
 async function copyInvite() {
   const copied = await copyText(`${location.origin}/lobby/${props.view.code}`)
+  if (copied) invited.value = true
   copyLabel.value = copied ? 'Link copied' : 'Could not copy. Share the code instead'
   clearTimeout(copyTimer)
   copyTimer = setTimeout(() => { copyLabel.value = 'Copy invite link' }, 2500)
@@ -30,7 +33,7 @@ function change(settings: Partial<LobbyView['settings']>) {
     <section class="code-block">
       <h1>Lobby code</h1>
       <p class="code" :aria-label="view.code.split('').join(' ')">{{ view.code }}</p>
-      <button type="button" class="button quiet" aria-live="polite" @click="copyInvite">{{ copyLabel }}</button>
+      <button type="button" class="button" :class="isOwner && !invited ? 'primary' : 'outlined'" aria-live="polite" @click="copyInvite">{{ copyLabel }}</button>
     </section>
 
     <section>

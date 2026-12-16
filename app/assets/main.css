@@ -96,6 +96,7 @@ button { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-colo
   color: inherit;
 }
 .button.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); }
+.button.outlined { border-color: var(--primary-bg); color: var(--primary-bg); }
 .button:active:not(:disabled) { transform: translateY(2px); }
 .button.armed { background: var(--fg); color: var(--bg); }
 button:disabled { opacity: .45; cursor: default; }
