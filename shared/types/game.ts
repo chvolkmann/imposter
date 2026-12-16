@@ -1,0 +1,78 @@
+export type Phase = 'lobby' | 'playing' | 'reveal'
+
+export interface Settings {
+  minutes: number
+  spies: number
+}
+
+export interface WordEntry {
+  word: string
+  /** Each spy gets one of these at random. They should help with bluffing without giving the word away. */
+  hints: string[]
+}
+
+/** A themed word list. Built-in ones live on the server, players' own ones on their phones. */
+export interface Category {
+  id: string
+  name: string
+  words: WordEntry[]
+}
+
+/** Picking a built-in category takes only its id. Your own has to be sent in full. */
+export type CategoryChoice = { id: string } | Category
+
+export interface PlayerView {
+  id: string
+  name: string
+  connected: boolean
+}
+
+/** What one player is told about their own part in the round. */
+export type RoleView =
+  | { kind: 'player', word: string }
+  | { kind: 'spy', hint: string }
+  | { kind: 'spectator' }
+
+export interface RoundView {
+  number: number
+  endsAt: number
+  starterName: string
+  playerCount: number
+  spyCount: number
+  role: RoleView
+}
+
+export interface RevealView {
+  word: string
+  spies: { name: string, hint: string }[]
+  endedBy: 'timer' | 'owner'
+}
+
+/** The lobby as seen by one player. Secrets only appear here once that player may know them. */
+export interface LobbyView {
+  code: string
+  you: string
+  ownerId: string
+  /** When the owner lost connection, or null while they are online. */
+  ownerAwaySince: number | null
+  phase: Phase
+  players: PlayerView[]
+  settings: Settings
+  maxSpies: number
+  category: { id: string, name: string }
+  /** The category's words without hints. Only in the lobby, so a spy cannot look them up mid-round. */
+  possibleWords: string[] | null
+  round: RoundView | null
+  reveal: RevealView | null
+  serverNow: number
+}
+
+export type LobbyAction =
+  | { type: 'start' }
+  | { type: 'stop' }
+  | { type: 'toLobby' }
+  | { type: 'settings', minutes: number, spies: number }
+  | { type: 'category', category: CategoryChoice }
+  | { type: 'remove', playerId: string }
+  | { type: 'claimOwner' }
+  | { type: 'leave' }
