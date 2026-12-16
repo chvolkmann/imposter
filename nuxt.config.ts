@@ -3,6 +3,8 @@ export default defineNuxtConfig({
   // Everything is live, per-player state, so there is nothing useful to render on the server.
   ssr: false,
   devtools: { enabled: false },
+  // Same place as the database (Frankfurt), because every action talks to it several times.
+  nitro: { vercel: { functions: { regions: ['fra1'] } } },
   css: [
     '@fontsource/bowlby-one/400.css',
     '@fontsource-variable/figtree/index.css',

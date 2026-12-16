@@ -34,7 +34,8 @@ npm start          # PORT and HOST set the address, default port 3000
 
 1. Import this repository into Vercel.
 2. In the Vercel project, connect a Supabase project under Storage. This adds the settings the game needs.
-3. Deploy again, because new settings only apply to new deployments.
+3. If your database is not in Frankfurt, change the region in `nuxt.config.ts` to the one closest to it. Otherwise every tap is slow.
+4. Deploy again, because new settings only apply to new deployments.
 
 The game creates its tables on first use, in a schema called `imposter`. In Supabase's Table Editor, switch from `public` to `imposter` to see them. `server/utils/schema.ts` describes them. Lobbies are deleted after six hours without activity.
 
