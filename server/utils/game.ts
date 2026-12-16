@@ -29,7 +29,7 @@ interface Player {
 
 interface Round {
   number: number
-  entry: WordEntry
+  word: string
   /** Player id to name, kept here so the reveal still works when somebody leaves mid-round. */
   participants: Record<string, string>
   /** Player id to the hint that spy was dealt. */
@@ -251,8 +251,10 @@ export function viewOf(lobby: Lobby, token: string | undefined): LobbyView {
       : null,
     reveal: round && phase === 'reveal'
       ? {
-          word: round.entry.word,
-          spies: Object.entries(round.spies).map(([id, hint]) => ({ name: round.participants[id]!, hint })),
+          word: round.word,
+          spies: Object.entries(round.spies)
+            .map(([id, hint]) => ({ name: round.participants[id]!, hint }))
+            .sort((a, b) => a.name.localeCompare(b.name)),
           endedBy: round.endedBy!,
         }
       : null,
@@ -264,7 +266,7 @@ function roleFor(round: Round, playerId: string): RoleView {
   if (!round.participants[playerId]) return { kind: 'spectator' }
   const hint = round.spies[playerId]
   if (hint) return { kind: 'spy', hint }
-  return { kind: 'player', word: round.entry.word }
+  return { kind: 'player', word: round.word }
 }
 
 function startRound(lobby: Lobby) {
@@ -278,7 +280,7 @@ function startRound(lobby: Lobby) {
   if (!available.length) {
     lobby.usedWords = lobby.usedWords.filter(used => !pool.some(w => w.word === used))
     // Start over, but not with the word that was just played.
-    const last = lobby.round?.entry.word
+    const last = lobby.round?.word
     available = pool.length > 1 ? pool.filter(w => w.word !== last) : pool
   }
   const entry = pick(available)
@@ -289,7 +291,7 @@ function startRound(lobby: Lobby) {
   const hints = pickMany(entry.hints, entry.hints.length)
   lobby.round = {
     number: (lobby.round?.number ?? 0) + 1,
-    entry,
+    word: entry.word,
     participants: Object.fromEntries(lobby.players.map(p => [p.id, p.name])),
     spies: Object.fromEntries(pickMany(ids, effectiveSpies(lobby)).map((id, i) => [id, hints[i % hints.length]!])),
     starterId: pick(ids),

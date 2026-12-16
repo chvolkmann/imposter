@@ -1,4 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import type { LobbyAction } from '../shared/types/game'
+import { act } from '../server/utils/game'
 import { MemoryRepository, PostgresRepository, type LobbyRepository } from '../server/utils/repository'
 import { GameService } from '../server/utils/service'
 
@@ -38,6 +40,35 @@ describe.each(repositories)('the service with %s', (_, open) => {
     const after = await game.act(code, tokens[0], { type: 'stop' })
     expect(after!.reveal!.spies).toHaveLength(1)
     expect((await game.view(code, tokens[2]))!.view.reveal).toEqual(after!.reveal)
+  })
+
+  it('stores every part of a lobby', async () => {
+    const { code, tokens } = await lobbyOf('Ana', 'Ben', 'Chi', 'Dia', 'Eli')
+    const words = [{ word: 'Oslo', hints: ['Up north', '"Quoted", {odd}'] }, { word: 'Grandma', hints: ['Family'] }]
+    const steps: [number, LobbyAction][] = [
+      [0, { type: 'category', category: { id: 'own-1', name: 'Ours', words } }],
+      [0, { type: 'settings', minutes: 7, spies: 2 }],
+      [0, { type: 'start' }],
+      [4, { type: 'leave' }],
+      [0, { type: 'stop' }],
+      [0, { type: 'start' }],
+      [0, { type: 'stop' }],
+      [0, { type: 'start' }],
+      [0, { type: 'leave' }],
+      [1, { type: 'stop' }],
+      [1, { type: 'category', category: { id: 'own-1', name: 'Ours', words: words.slice(1) } }],
+      [1, { type: 'category', category: { id: 'movies' } }],
+      [1, { type: 'toLobby' }],
+    ]
+    for (const [player, action] of steps) {
+      let expected: unknown
+      await repository.update(code, (lobby) => {
+        act(lobby, tokens[player], action)
+        lobby.usedWords.sort()
+        expected = { ...structuredClone(lobby), version: lobby.version + 1 }
+      })
+      expect(await repository.read(code), action.type).toEqual(expected)
+    }
   })
 
   it('loses nobody when everyone joins at once', async () => {

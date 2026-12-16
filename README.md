@@ -36,7 +36,7 @@ npm start          # PORT and HOST set the address, default port 3000
 2. In the Vercel project, connect a Supabase project under Storage. This adds the settings the game needs.
 3. Deploy again, because new settings only apply to new deployments.
 
-The game creates its table, `imposter.lobbies`, on first use. Lobbies are deleted after six hours without activity.
+The game creates its tables on first use, in a schema called `imposter`. In Supabase's Table Editor, switch from `public` to `imposter` to see them. `server/utils/schema.ts` describes them. Lobbies are deleted after six hours without activity.
 
 | Setting | Used for |
 | --- | --- |
@@ -61,6 +61,7 @@ Supabase Realtime only announces that a lobby changed. Each phone then asks the 
 | `server/utils/game.ts` | All game rules, and what each player is allowed to see |
 | `server/utils/service.ts` | Loads, saves and announces changes |
 | `server/utils/repository.ts` | Storage in Postgres or in memory |
+| `server/utils/schema.ts` | The database tables |
 | `server/utils/supabase.ts` | Settings and live announcements |
 | `server/api/lobbies/` | HTTP routes |
 | `shared/utils/rules.ts` | Limits such as player count and round length |
