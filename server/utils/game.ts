@@ -2,11 +2,15 @@ import { randomBytes, randomInt } from 'node:crypto'
 import type { Category, LobbyAction, LobbyView, Phase, RoleView, Settings, WordEntry } from '../../shared/types/game'
 import {
   CODE_LENGTH, MAX_CATEGORY_NAME_LENGTH, MAX_CATEGORY_WORDS, MAX_HINT_LENGTH, MAX_HINTS_PER_WORD,
-  MAX_MINUTES, MAX_NAME_LENGTH,
-  MAX_PLAYERS, MAX_WORD_LENGTH, MIN_MINUTES, MIN_PLAYERS, OWNER_AWAY_MS, OWN_CATEGORY_PREFIX,
-  maxSpiesFor, normalizeCode, sameText,
+  MAX_MINUTES, MAX_NAME_LENGTH, MAX_PLAYERS, MAX_WORD_LENGTH, MIN_MINUTES, MIN_PLAYERS,
+  OFFLINE_AFTER_MS, OWN_CATEGORY_PREFIX, maxSpiesFor, sameText,
 } from '../../shared/utils/rules'
 import { BUILT_IN_CATEGORIES, DEFAULT_CATEGORY } from './words'
+
+/*
+ * The game rules. Everything here works on a plain Lobby object that can be stored as JSON.
+ * Loading, saving and telling phones about changes is up to service.ts.
+ */
 
 /** An expected failure whose message is safe to show to the player. */
 export class GameError extends Error {
@@ -15,50 +19,48 @@ export class GameError extends Error {
   }
 }
 
-export interface Connection {
-  send: (view: LobbyView) => void
-  /** Called when the player is no longer part of the lobby. */
-  end: () => void
-}
-
 interface Player {
   id: string
   /** Secret that identifies the player's browser. Never sent to other players. */
   token: string
   name: string
-  connections: Set<Connection>
-  offlineSince: number | null
+  lastSeen: number
 }
 
 interface Round {
   number: number
   entry: WordEntry
-  /** Names are kept here so the reveal still works when somebody leaves mid-round. */
-  participants: Map<string, string>
+  /** Player id to name, kept here so the reveal still works when somebody leaves mid-round. */
+  participants: Record<string, string>
   /** Player id to the hint that spy was dealt. */
-  spies: Map<string, string>
+  spies: Record<string, string>
   starterId: string
   endsAt: number
   endedBy: 'timer' | 'owner' | null
-  timer: ReturnType<typeof setTimeout>
 }
 
-interface Lobby {
+export interface Lobby {
   code: string
+  /** Unguessable name of the channel that announces changes to this lobby. */
+  channel: string
+  /** Goes up with every stored change, so phones can ignore answers that arrive late. */
+  version: number
   ownerId: string
   players: Player[]
   settings: Settings
-  category: Category
+  /** Built-in categories are stored by id only. */
+  category: { id: string } | Category
   phase: Phase
   round: Round | null
-  usedWords: Set<string>
-  lastActivity: number
+  usedWords: string[]
 }
 
 // No I or O: they are easily misread when someone reads the code across the table.
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
-const MAX_LOBBIES = 5000
-const IDLE_LOBBY_MS = 60 * 60 * 1000
+
+export function newCode() {
+  return Array.from({ length: CODE_LENGTH }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('')
+}
 
 function pick<T>(items: T[]): T {
   return items[randomInt(items.length)]!
@@ -70,7 +72,9 @@ function pickMany<T>(items: T[], count: number): T[] {
 }
 
 function cleanText(input: unknown) {
-  return typeof input === 'string' ? input.replace(/\s+/g, ' ').trim() : ''
+  if (typeof input !== 'string') return ''
+  // Control characters and halves of cut-off emoji cannot be stored in the database.
+  return input.replace(/\p{Cs}/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim()
 }
 
 function cleanCategory(input: unknown): Category {
@@ -108,283 +112,244 @@ function cleanName(input: unknown) {
   return name
 }
 
-export class GameStore {
-  private lobbies = new Map<string, Lobby>()
-
-  create(nameInput: unknown, categoryInput: unknown = DEFAULT_CATEGORY) {
-    const name = cleanName(nameInput)
-    const category = cleanCategory(categoryInput)
-    if (this.lobbies.size >= MAX_LOBBIES) throw new GameError(503, 'The server is full. Try again later.')
-    const owner = this.newPlayer(name)
-    const lobby: Lobby = {
-      code: this.newCode(),
-      ownerId: owner.id,
-      players: [owner],
-      settings: { minutes: 5, spies: 1 },
-      category,
-      phase: 'lobby',
-      round: null,
-      usedWords: new Set(),
-      lastActivity: Date.now(),
-    }
-    this.lobbies.set(lobby.code, lobby)
-    return { code: lobby.code, token: owner.token }
+function newPlayer(name: string): Player {
+  return {
+    id: randomBytes(6).toString('hex'),
+    token: randomBytes(24).toString('base64url'),
+    name,
+    lastSeen: Date.now(),
   }
+}
 
-  join(code: string, nameInput: unknown) {
-    const lobby = this.getLobby(code)
-    const name = cleanName(nameInput)
-    if (lobby.players.length >= MAX_PLAYERS) throw new GameError(409, 'This lobby is full.')
-    if (lobby.players.some(p => p.name.toLowerCase() === name.toLowerCase())) {
-      throw new GameError(409, 'Someone in this lobby already has that name.')
-    }
-    const player = this.newPlayer(name)
-    lobby.players.push(player)
-    this.broadcast(lobby)
-    return { code: lobby.code, token: player.token }
+export function createLobby(nameInput: unknown, categoryInput: unknown = DEFAULT_CATEGORY) {
+  const owner = newPlayer(cleanName(nameInput))
+  const lobby: Lobby = {
+    code: newCode(),
+    channel: `lobby-${randomBytes(16).toString('hex')}`,
+    version: 1,
+    ownerId: owner.id,
+    players: [owner],
+    settings: { minutes: 5, spies: 1 },
+    category: storedCategory(categoryInput),
+    phase: 'lobby',
+    round: null,
+    usedWords: [],
   }
+  return { lobby, token: owner.token }
+}
 
-  /** Is this browser already part of the lobby? */
-  isMember(code: string, token: string | undefined) {
-    return this.getLobby(code).players.some(p => p.token === token)
+/** Adds a player and returns their token. */
+export function joinLobby(lobby: Lobby, nameInput: unknown) {
+  const name = cleanName(nameInput)
+  if (lobby.players.length >= MAX_PLAYERS) throw new GameError(409, 'This lobby is full.')
+  if (lobby.players.some(p => sameText(p.name, name))) {
+    throw new GameError(409, 'Someone in this lobby already has that name.')
   }
+  const player = newPlayer(name)
+  lobby.players.push(player)
+  return player.token
+}
 
-  /** Subscribes a player to updates. Returns a function that disconnects them. */
-  connect(code: string, token: string | undefined, connection: Connection) {
-    const { lobby, player } = this.authenticate(code, token)
-    player.connections.add(connection)
-    player.offlineSince = null
-    this.broadcast(lobby)
+export function isMember(lobby: Lobby, token: string | undefined) {
+  return lobby.players.some(p => p.token === token)
+}
 
-    return () => {
-      if (!player.connections.delete(connection) || player.connections.size) return
-      player.offlineSince = Date.now()
-      this.broadcast(lobby)
-    }
+export function act(lobby: Lobby, token: string | undefined, action: LobbyAction) {
+  const player = authenticate(lobby, token)
+  endRoundIfDue(lobby)
+
+  switch (action?.type) {
+    case 'start':
+      requireOwner(lobby, player)
+      startRound(lobby)
+      break
+    case 'stop':
+      requireOwner(lobby, player)
+      if (lobby.phase === 'lobby') throw new GameError(409, 'There is no round to stop.')
+      // If time ran out just before the tap, the round is over already.
+      if (lobby.phase === 'playing') endRound(lobby, 'owner')
+      break
+    case 'toLobby':
+      requireOwner(lobby, player)
+      if (lobby.phase === 'playing') throw new GameError(409, 'Stop the round first.')
+      lobby.phase = 'lobby'
+      break
+    case 'settings':
+      requireOwner(lobby, player)
+      if (lobby.phase === 'playing') throw new GameError(409, 'Settings are locked during a round.')
+      updateSettings(lobby, action.minutes, action.spies)
+      break
+    case 'category':
+      requireOwner(lobby, player)
+      if (lobby.phase === 'playing') throw new GameError(409, 'The category is locked during a round.')
+      lobby.category = storedCategory(action.category)
+      break
+    case 'remove':
+      requireOwner(lobby, player)
+      if (action.playerId === player.id) throw new GameError(400, 'You cannot remove yourself.')
+      removePlayer(lobby, action.playerId)
+      break
+    case 'claimOwner':
+      if (isOnline(ownerOf(lobby))) throw new GameError(409, 'The host is back.')
+      lobby.ownerId = player.id
+      break
+    case 'leave':
+      removePlayer(lobby, player.id)
+      break
+    default:
+      throw new GameError(400, 'Unknown action.')
   }
+}
 
-  act(code: string, token: string | undefined, action: LobbyAction) {
-    const { lobby, player } = this.authenticate(code, token)
+/** Is the round still running although its time is up? Nothing runs in between requests to end it. */
+export function isRoundDue(lobby: Lobby) {
+  return lobby.phase === 'playing' && Date.now() >= lobby.round!.endsAt
+}
 
-    switch (action?.type) {
-      case 'start':
-        this.requireOwner(lobby, player)
-        this.startRound(lobby)
-        break
-      case 'stop':
-        this.requireOwner(lobby, player)
-        if (lobby.phase !== 'playing') throw new GameError(409, 'There is no round to stop.')
-        this.endRound(lobby, 'owner')
-        break
-      case 'toLobby':
-        this.requireOwner(lobby, player)
-        if (lobby.phase === 'playing') throw new GameError(409, 'Stop the round first.')
-        lobby.phase = 'lobby'
-        break
-      case 'settings':
-        this.requireOwner(lobby, player)
-        if (lobby.phase === 'playing') throw new GameError(409, 'Settings are locked during a round.')
-        this.updateSettings(lobby, action.minutes, action.spies)
-        break
-      case 'category':
-        this.requireOwner(lobby, player)
-        if (lobby.phase === 'playing') throw new GameError(409, 'The category is locked during a round.')
-        lobby.category = cleanCategory(action.category)
-        break
-      case 'remove':
-        this.requireOwner(lobby, player)
-        if (action.playerId === player.id) throw new GameError(400, 'You cannot remove yourself.')
-        this.removePlayer(lobby, action.playerId)
-        break
-      case 'claimOwner': {
-        const owner = lobby.players.find(p => p.id === lobby.ownerId)!
-        if (owner.offlineSince === null || Date.now() - owner.offlineSince < OWNER_AWAY_MS) {
-          throw new GameError(409, 'The host is back.')
+export function endRoundIfDue(lobby: Lobby) {
+  if (isRoundDue(lobby)) endRound(lobby, 'timer')
+}
+
+/** Notes that the player's phone is still there. */
+export function markSeen(lobby: Lobby, token: string | undefined) {
+  authenticate(lobby, token).lastSeen = Date.now()
+}
+
+/** How long ago the player's phone was last heard from, and whether others see it as offline. */
+export function presenceOf(lobby: Lobby, token: string | undefined) {
+  const player = authenticate(lobby, token)
+  return { age: Date.now() - player.lastSeen, online: isOnline(player) }
+}
+
+/** The lobby as one player may see it. */
+export function viewOf(lobby: Lobby, token: string | undefined): LobbyView {
+  const player = authenticate(lobby, token)
+  const { round, phase } = lobby
+  const owner = ownerOf(lobby)
+  const category = categoryOf(lobby)
+  return {
+    code: lobby.code,
+    version: lobby.version,
+    you: player.id,
+    ownerId: lobby.ownerId,
+    ownerAway: !isOnline(owner),
+    phase,
+    players: lobby.players.map(p => ({ id: p.id, name: p.name, connected: isOnline(p) })),
+    settings: { minutes: lobby.settings.minutes, spies: effectiveSpies(lobby) },
+    maxSpies: maxSpiesFor(lobby.players.length),
+    category: { id: category.id, name: category.name },
+    possibleWords: phase === 'lobby' ? category.words.map(w => w.word) : null,
+    round: round && phase === 'playing'
+      ? {
+          number: round.number,
+          endsAt: round.endsAt,
+          starterName: round.participants[round.starterId]!,
+          playerCount: Object.keys(round.participants).length,
+          spyCount: Object.keys(round.spies).length,
+          role: roleFor(round, player.id),
         }
-        lobby.ownerId = player.id
-        break
-      }
-      case 'leave':
-        this.removePlayer(lobby, player.id)
-        break
-      default:
-        throw new GameError(400, 'Unknown action.')
-    }
+      : null,
+    reveal: round && phase === 'reveal'
+      ? {
+          word: round.entry.word,
+          spies: Object.entries(round.spies).map(([id, hint]) => ({ name: round.participants[id]!, hint })),
+          endedBy: round.endedBy!,
+        }
+      : null,
+    serverNow: Date.now(),
+  }
+}
 
-    this.broadcast(lobby)
+function roleFor(round: Round, playerId: string): RoleView {
+  if (!round.participants[playerId]) return { kind: 'spectator' }
+  const hint = round.spies[playerId]
+  if (hint) return { kind: 'spy', hint }
+  return { kind: 'player', word: round.entry.word }
+}
+
+function startRound(lobby: Lobby) {
+  if (lobby.phase === 'playing') throw new GameError(409, 'A round is already running.')
+  if (lobby.players.length < MIN_PLAYERS) {
+    throw new GameError(409, `You need at least ${MIN_PLAYERS} players.`)
   }
 
-  /** Drop lobbies that everybody has walked away from. */
-  sweep() {
-    for (const lobby of this.lobbies.values()) {
-      const empty = lobby.players.every(p => !p.connections.size)
-      if (empty && Date.now() - lobby.lastActivity > IDLE_LOBBY_MS) this.deleteLobby(lobby)
-    }
+  const pool = categoryOf(lobby).words
+  let available = pool.filter(w => !lobby.usedWords.includes(w.word))
+  if (!available.length) {
+    lobby.usedWords = lobby.usedWords.filter(used => !pool.some(w => w.word === used))
+    // Start over, but not with the word that was just played.
+    const last = lobby.round?.entry.word
+    available = pool.length > 1 ? pool.filter(w => w.word !== last) : pool
   }
+  const entry = pick(available)
+  lobby.usedWords.push(entry.word)
 
-  private startRound(lobby: Lobby) {
-    if (lobby.phase === 'playing') throw new GameError(409, 'A round is already running.')
-    if (lobby.players.length < MIN_PLAYERS) {
-      throw new GameError(409, `You need at least ${MIN_PLAYERS} players.`)
-    }
-
-    const pool = lobby.category.words
-    let available = pool.filter(w => !lobby.usedWords.has(w.word))
-    if (!available.length) {
-      for (const { word } of pool) lobby.usedWords.delete(word)
-      // Start over, but not with the word that was just played.
-      const last = lobby.round?.entry.word
-      available = pool.length > 1 ? pool.filter(w => w.word !== last) : pool
-    }
-    const entry = pick(available)
-    lobby.usedWords.add(entry.word)
-
-    const ids = lobby.players.map(p => p.id)
-    // Shuffled, so several spies get different hints for as long as there are enough.
-    const hints = pickMany(entry.hints, entry.hints.length)
-    const duration = lobby.settings.minutes * 60_000
-    lobby.round = {
-      number: (lobby.round?.number ?? 0) + 1,
-      entry,
-      participants: new Map(lobby.players.map(p => [p.id, p.name])),
-      spies: new Map(pickMany(ids, this.effectiveSpies(lobby)).map((id, i) => [id, hints[i % hints.length]!])),
-      starterId: pick(ids),
-      endsAt: Date.now() + duration,
-      endedBy: null,
-      timer: setTimeout(() => {
-        this.endRound(lobby, 'timer')
-        this.broadcast(lobby)
-      }, duration),
-    }
-    lobby.phase = 'playing'
+  const ids = lobby.players.map(p => p.id)
+  // Shuffled, so several spies get different hints for as long as there are enough.
+  const hints = pickMany(entry.hints, entry.hints.length)
+  lobby.round = {
+    number: (lobby.round?.number ?? 0) + 1,
+    entry,
+    participants: Object.fromEntries(lobby.players.map(p => [p.id, p.name])),
+    spies: Object.fromEntries(pickMany(ids, effectiveSpies(lobby)).map((id, i) => [id, hints[i % hints.length]!])),
+    starterId: pick(ids),
+    endsAt: Date.now() + lobby.settings.minutes * 60_000,
+    endedBy: null,
   }
+  lobby.phase = 'playing'
+}
 
-  private endRound(lobby: Lobby, endedBy: 'timer' | 'owner') {
-    const round = lobby.round!
-    clearTimeout(round.timer)
-    round.endedBy = endedBy
-    lobby.phase = 'reveal'
+function endRound(lobby: Lobby, endedBy: 'timer' | 'owner') {
+  lobby.round!.endedBy = endedBy
+  lobby.phase = 'reveal'
+}
+
+function updateSettings(lobby: Lobby, minutes: unknown, spies: unknown) {
+  const inRange = (n: unknown, min: number, max: number): n is number =>
+    Number.isInteger(n) && (n as number) >= min && (n as number) <= max
+  if (!inRange(minutes, MIN_MINUTES, MAX_MINUTES) || !inRange(spies, 1, maxSpiesFor(lobby.players.length))) {
+    throw new GameError(400, 'Those settings are not possible.')
   }
+  lobby.settings = { minutes, spies }
+}
 
-  private updateSettings(lobby: Lobby, minutes: unknown, spies: unknown) {
-    const inRange = (n: unknown, min: number, max: number): n is number =>
-      Number.isInteger(n) && (n as number) >= min && (n as number) <= max
-    if (!inRange(minutes, MIN_MINUTES, MAX_MINUTES) || !inRange(spies, 1, maxSpiesFor(lobby.players.length))) {
-      throw new GameError(400, 'Those settings are not possible.')
-    }
-    lobby.settings = { minutes, spies }
+/** May leave the lobby without players, in which case it should be deleted. */
+function removePlayer(lobby: Lobby, playerId: string) {
+  lobby.players = lobby.players.filter(p => p.id !== playerId)
+  if (lobby.ownerId === playerId && lobby.players.length) {
+    lobby.ownerId = (lobby.players.find(isOnline) ?? lobby.players[0]!).id
   }
+}
 
-  private removePlayer(lobby: Lobby, playerId: string) {
-    const player = lobby.players.find(p => p.id === playerId)
-    if (!player) return
-    lobby.players = lobby.players.filter(p => p !== player)
+function storedCategory(input: unknown): Lobby['category'] {
+  const category = cleanCategory(input)
+  return BUILT_IN_CATEGORIES.includes(category) ? { id: category.id } : category
+}
 
-    const connections = [...player.connections]
-    player.connections.clear()
-    for (const connection of connections) connection.end()
+function categoryOf({ category }: Lobby): Category {
+  if ('words' in category) return category
+  return BUILT_IN_CATEGORIES.find(c => c.id === category.id) ?? DEFAULT_CATEGORY
+}
 
-    if (!lobby.players.length) {
-      this.deleteLobby(lobby)
-    }
-    else if (lobby.ownerId === playerId) {
-      lobby.ownerId = (lobby.players.find(p => p.connections.size) ?? lobby.players[0]!).id
-    }
-  }
+/** The chosen number of spies, lowered if players have left since it was set. */
+function effectiveSpies(lobby: Lobby) {
+  return Math.min(lobby.settings.spies, maxSpiesFor(lobby.players.length))
+}
 
-  private viewFor(lobby: Lobby, player: Player): LobbyView {
-    const { round, phase } = lobby
-    const owner = lobby.players.find(p => p.id === lobby.ownerId)!
-    return {
-      code: lobby.code,
-      you: player.id,
-      ownerId: lobby.ownerId,
-      ownerAwaySince: owner.offlineSince,
-      phase,
-      players: lobby.players.map(p => ({ id: p.id, name: p.name, connected: p.connections.size > 0 })),
-      settings: { minutes: lobby.settings.minutes, spies: this.effectiveSpies(lobby) },
-      maxSpies: maxSpiesFor(lobby.players.length),
-      category: { id: lobby.category.id, name: lobby.category.name },
-      possibleWords: phase === 'lobby' ? lobby.category.words.map(w => w.word) : null,
-      round: round && phase === 'playing'
-        ? {
-            number: round.number,
-            endsAt: round.endsAt,
-            starterName: round.participants.get(round.starterId)!,
-            playerCount: round.participants.size,
-            spyCount: round.spies.size,
-            role: this.roleFor(round, player.id),
-          }
-        : null,
-      reveal: round && phase === 'reveal'
-        ? {
-            word: round.entry.word,
-            spies: [...round.spies].map(([id, hint]) => ({ name: round.participants.get(id)!, hint })),
-            endedBy: round.endedBy!,
-          }
-        : null,
-      serverNow: Date.now(),
-    }
-  }
+function isOnline(player: Player) {
+  return Date.now() - player.lastSeen < OFFLINE_AFTER_MS
+}
 
-  private roleFor(round: Round, playerId: string): RoleView {
-    if (!round.participants.has(playerId)) return { kind: 'spectator' }
-    const hint = round.spies.get(playerId)
-    if (hint) return { kind: 'spy', hint }
-    return { kind: 'player', word: round.entry.word }
-  }
+function ownerOf(lobby: Lobby) {
+  return lobby.players.find(p => p.id === lobby.ownerId)!
+}
 
-  private broadcast(lobby: Lobby) {
-    lobby.lastActivity = Date.now()
-    for (const player of lobby.players) {
-      if (!player.connections.size) continue
-      const view = this.viewFor(lobby, player)
-      for (const connection of player.connections) connection.send(view)
-    }
-  }
+function requireOwner(lobby: Lobby, player: Player) {
+  if (lobby.ownerId !== player.id) throw new GameError(403, 'Only the host can do that.')
+}
 
-  /** The chosen number of spies, lowered if players have left since it was set. */
-  private effectiveSpies(lobby: Lobby) {
-    return Math.min(lobby.settings.spies, maxSpiesFor(lobby.players.length))
-  }
-
-  private requireOwner(lobby: Lobby, player: Player) {
-    if (lobby.ownerId !== player.id) throw new GameError(403, 'Only the host can do that.')
-  }
-
-  private getLobby(code: string) {
-    const lobby = this.lobbies.get(normalizeCode(code))
-    if (!lobby) throw new GameError(404, 'No lobby with that code.')
-    return lobby
-  }
-
-  private authenticate(code: string, token: string | undefined) {
-    const lobby = this.getLobby(code)
-    const player = lobby.players.find(p => p.token === token)
-    if (!player) throw new GameError(403, 'You are not in this lobby.')
-    return { lobby, player }
-  }
-
-  private deleteLobby(lobby: Lobby) {
-    if (lobby.round) clearTimeout(lobby.round.timer)
-    this.lobbies.delete(lobby.code)
-  }
-
-  private newPlayer(name: string): Player {
-    return {
-      id: randomBytes(6).toString('hex'),
-      token: randomBytes(24).toString('base64url'),
-      name,
-      connections: new Set(),
-      offlineSince: Date.now(),
-    }
-  }
-
-  private newCode() {
-    let code: string
-    do {
-      code = Array.from({ length: CODE_LENGTH }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('')
-    } while (this.lobbies.has(code))
-    return code
-  }
+function authenticate(lobby: Lobby, token: string | undefined) {
+  const player = lobby.players.find(p => p.token === token)
+  if (!player) throw new GameError(403, 'You are not in this lobby.')
+  return player
 }

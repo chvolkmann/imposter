@@ -1,9 +1,22 @@
 import type { H3Event } from 'h3'
-import { GameError, GameStore } from './game'
+import { GameError } from './game'
+import { MemoryRepository, PostgresRepository } from './repository'
+import { GameService } from './service'
+import { announceChange, databaseUrl } from './supabase'
 
-/** All lobbies live in this process's memory, so run exactly one instance. */
-export const game = new GameStore()
-setInterval(() => game.sweep(), 10 * 60 * 1000).unref()
+let service: GameService | undefined
+
+export function useGame() {
+  return service ??= createService()
+}
+
+function createService() {
+  const url = databaseUrl()
+  if (url) return new GameService(new PostgresRepository(url), announceChange)
+  // On Vercel, memory is not shared between requests, so lobbies would vanish at random.
+  if (process.env.VERCEL) throw new GameError(503, 'The game has no database connected yet.')
+  return new GameService(new MemoryRepository())
+}
 
 /** Turns GameErrors into HTTP errors the client can display. */
 export function defineGameHandler<T>(handler: (event: H3Event) => T | Promise<T>) {

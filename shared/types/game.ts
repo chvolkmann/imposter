@@ -51,10 +51,11 @@ export interface RevealView {
 /** The lobby as seen by one player. Secrets only appear here once that player may know them. */
 export interface LobbyView {
   code: string
+  version: number
   you: string
   ownerId: string
-  /** When the owner lost connection, or null while they are online. */
-  ownerAwaySince: number | null
+  /** The owner has not been heard from for a while, so someone else may take over. */
+  ownerAway: boolean
   phase: Phase
   players: PlayerView[]
   settings: Settings
@@ -65,6 +66,13 @@ export interface LobbyView {
   round: RoundView | null
   reveal: RevealView | null
   serverNow: number
+}
+
+export interface LobbyResponse {
+  /** Null if this browser is not in the lobby. */
+  view: LobbyView | null
+  /** Where to listen for changes. Null without Supabase, as in local development. */
+  live: { url: string, key: string, channel: string } | null
 }
 
 export type LobbyAction =

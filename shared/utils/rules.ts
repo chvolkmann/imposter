@@ -12,8 +12,10 @@ export const MAX_WORD_LENGTH = 30
 export const MAX_HINT_LENGTH = 60
 export const MAX_HINTS_PER_WORD = 5
 
-/** How long the owner must be offline before someone else may take over. */
-export const OWNER_AWAY_MS = 20_000
+/** How often a phone checks in, even when nothing happens. */
+export const HEARTBEAT_MS = 10_000
+/** A phone that has been silent for this long counts as offline. */
+export const OFFLINE_AFTER_MS = 25_000
 
 /** Spies must always be outnumbered. */
 export function maxSpiesFor(playerCount: number) {

@@ -30,11 +30,28 @@ npm run build
 npm start          # PORT and HOST set the address, default port 3000
 ```
 
-## Hosting
+## Hosting on Vercel with Supabase
 
-- **Run one long-lived Node process.** Lobbies live in its memory, so serverless hosting or several instances will not work, and a restart ends all games.
-- **Use HTTPS.** Keeping the screen on during a round only works over HTTPS. The rest works over plain HTTP.
-- Behind a proxy, do not buffer `/api/lobbies/*/events`, and pass `X-Forwarded-Proto`.
+1. Import this repository into Vercel.
+2. In the Vercel project, connect a Supabase project under Storage. This adds the settings the game needs.
+3. Deploy again, because new settings only apply to new deployments.
+
+The game creates its table, `imposter.lobbies`, on first use. Lobbies are deleted after six hours without activity.
+
+| Setting | Used for |
+| --- | --- |
+| `POSTGRES_URL` | Storing lobbies |
+| `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` or `SUPABASE_ANON_KEY` | Telling phones that something changed |
+
+Without these settings, the game keeps lobbies in memory and phones check for changes every 1.5 seconds. That is meant for development, or for a single server that is always running (`npm start`).
+
+To test against a real database, set `TEST_DATABASE_URL` to a disposable Postgres and run `npm test`.
+
+Keeping the screen on during a round only works over HTTPS.
+
+## How phones stay in sync
+
+Supabase Realtime only announces that a lobby changed. Each phone then asks the game's own server for its view, so the word never reaches a spy's phone. Phones also check in every 10 seconds, and as soon as a round's time is up.
 
 ## Where things are
 
@@ -42,9 +59,10 @@ npm start          # PORT and HOST set the address, default port 3000
 | --- | --- |
 | `server/utils/words.ts` | The built-in categories with their words and spy hints |
 | `server/utils/game.ts` | All game rules, and what each player is allowed to see |
-| `server/api/lobbies/` | HTTP routes and the live update stream |
+| `server/utils/service.ts` | Loads, saves and announces changes |
+| `server/utils/repository.ts` | Storage in Postgres or in memory |
+| `server/utils/supabase.ts` | Settings and live announcements |
+| `server/api/lobbies/` | HTTP routes |
 | `shared/utils/rules.ts` | Limits such as player count and round length |
 | `app/components/*Screen.vue` | Lobby, round and reveal screens |
 | `app/composables/useLobby.ts` | Live connection and reconnecting |
-
-The server sends each phone only what that player may know, so the word cannot be found in a spy's browser.

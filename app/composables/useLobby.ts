@@ -1,17 +1,22 @@
-import type { LobbyAction, LobbyView } from '#shared/types/game'
+import type { RealtimeClient } from '@supabase/realtime-js'
+import type { LobbyAction, LobbyResponse, LobbyView } from '#shared/types/game'
 
 type Status = 'loading' | 'join' | 'live' | 'missing' | 'removed'
 
-/** The server pings every 15 seconds, so a longer silence means the connection is dead. */
-const SILENCE_MS = 35_000
 const RETRY_MS = 2_000
+/** Without live updates, as in local development, phones have to ask more often. */
+const POLL_MS = 1_500
 
 export function errorMessage(error: unknown) {
   const data = (error as { data?: { data?: { message?: string } } })?.data
   return data?.data?.message ?? 'Could not reach the game. Check your connection and try again.'
 }
 
-/** Keeps this phone in sync with a lobby and reconnects after sleep or lost signal. */
+/**
+ * Keeps this phone in sync with a lobby. Supabase announces that something changed, and the phone then
+ * asks our own server for its view. It also asks regularly, which shows that it is still there and
+ * covers for missed announcements.
+ */
 export function useLobby(code: string) {
   const status = ref<Status>('loading')
   const view = shallowRef<LobbyView | null>(null)
@@ -20,39 +25,55 @@ export function useLobby(code: string) {
   const busy = ref(false)
   /** Server clock minus phone clock, so every screen shows the same time left. */
   const clockOffset = ref(0)
+  let bestRoundTrip = Infinity
 
-  let source: EventSource | null = null
-  let retry: ReturnType<typeof setTimeout> | undefined
-  let watchdog: ReturnType<typeof setTimeout> | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let refreshing = false
+  let refreshAgain = false
   let disposed = false
+  let live: LobbyResponse['live'] = null
+  let realtime: RealtimeClient | null = null
 
-  function disconnect() {
-    clearTimeout(retry)
-    clearTimeout(watchdog)
-    source?.close()
-    source = null
+  function show(next: LobbyView) {
+    // Answers can overtake each other.
+    if (view.value && next.version < view.value.version) return
+    view.value = next
+    status.value = 'live'
   }
 
-  function heard() {
-    online.value = true
-    clearTimeout(watchdog)
-    watchdog = setTimeout(reconnect, SILENCE_MS)
+  function schedule(delay: number) {
+    clearTimeout(timer)
+    if (!disposed) timer = setTimeout(refresh, delay)
   }
 
-  function reconnect() {
-    online.value = false
-    connect()
+  function nextCheck() {
+    const interval = live ? HEARTBEAT_MS : POLL_MS
+    const endsAt = view.value?.round?.endsAt
+    if (!endsAt) return interval
+    // The round ends when somebody asks after its time is up, so ask right then.
+    return Math.min(interval, Math.max(200, endsAt - (Date.now() + clockOffset.value) + 50))
   }
 
-  /** Asks whether we belong to this lobby, then opens the live stream or shows the join form. */
-  async function connect() {
-    disconnect()
+  async function refresh() {
+    if (refreshing) {
+      refreshAgain = true
+      return
+    }
+    refreshing = true
+    refreshAgain = false
+    clearTimeout(timer)
+    const askedAt = Date.now()
     try {
-      const { member } = await $fetch<{ member: boolean }>(`/api/lobbies/${code}`)
+      const response = await $fetch<LobbyResponse>(`/api/lobbies/${code}`)
       if (disposed) return
-      if (!member) {
-        status.value = 'join'
-        return
+      online.value = true
+      if (response.view) {
+        syncClock(response.view.serverNow, askedAt)
+        show(response.view)
+        listen(response.live)
+      }
+      else {
+        status.value = status.value === 'live' ? 'removed' : 'join'
       }
     }
     catch (e) {
@@ -62,31 +83,44 @@ export function useLobby(code: string) {
       }
       else {
         online.value = false
-        clearTimeout(retry)
-        retry = setTimeout(connect, RETRY_MS)
+        if (status.value === 'loading') error.value = errorMessage(e)
       }
-      return
     }
+    finally {
+      refreshing = false
+      if (status.value === 'live' || status.value === 'loading') {
+        schedule(!online.value ? RETRY_MS : refreshAgain ? 0 : nextCheck())
+      }
+      else {
+        stopListening()
+      }
+    }
+  }
 
-    disconnect()
-    source = new EventSource(`/api/lobbies/${code}/events`)
-    source.addEventListener('state', (e) => {
-      const next: LobbyView = JSON.parse(e.data)
-      clockOffset.value = next.serverNow - Date.now()
-      view.value = next
-      status.value = 'live'
-      heard()
-    })
-    source.addEventListener('ping', heard)
-    source.addEventListener('removed', () => {
-      disconnect()
-      status.value = 'removed'
-    })
-    source.onerror = () => {
-      disconnect()
-      online.value = false
-      retry = setTimeout(connect, RETRY_MS)
-    }
+  /** The quickest answer says most precisely what time it is on the server. */
+  function syncClock(serverNow: number, askedAt: number) {
+    const roundTrip = Date.now() - askedAt
+    if (roundTrip > bestRoundTrip) return
+    bestRoundTrip = roundTrip
+    clockOffset.value = serverNow - (askedAt + roundTrip / 2)
+  }
+
+  async function listen(config: LobbyResponse['live']) {
+    if (!config || live) return
+    live = config
+    const { RealtimeClient } = await import('@supabase/realtime-js')
+    if (disposed || status.value !== 'live') return
+    realtime = new RealtimeClient(`${config.url.replace(/^http/, 'ws')}/realtime/v1`, { params: { apikey: config.key } })
+    realtime.channel(config.channel)
+      .on('broadcast', { event: 'changed' }, refresh)
+      // Something may have changed before we were listening.
+      .subscribe((state) => { if (state === 'SUBSCRIBED') refresh() })
+  }
+
+  function stopListening() {
+    realtime?.disconnect()
+    realtime = null
+    live = null
   }
 
   /** Resolves to whether the server accepted the action. */
@@ -95,7 +129,11 @@ export function useLobby(code: string) {
     busy.value = true
     error.value = ''
     try {
-      await $fetch(`/api/lobbies/${code}/action`, { method: 'POST', body: action })
+      const response = await $fetch<{ view: LobbyView | null }>(`/api/lobbies/${code}/action`, { method: 'POST', body: action })
+      if (response.view) {
+        show(response.view)
+        if (!refreshing) schedule(nextCheck())
+      }
       return true
     }
     catch (e) {
@@ -107,26 +145,31 @@ export function useLobby(code: string) {
     }
   }
 
+  function dispose() {
+    disposed = true
+    clearTimeout(timer)
+    stopListening()
+  }
+
   async function leave() {
-    disconnect()
+    dispose()
     await $fetch(`/api/lobbies/${code}/action`, { method: 'POST', body: { type: 'leave' } }).catch(() => {})
     await navigateTo('/')
   }
 
-  // Phones suspend connections while locked, often without reporting an error.
+  // Phones pause everything while locked.
   function onVisible() {
-    if (document.visibilityState === 'visible' && status.value === 'live') connect()
+    if (document.visibilityState === 'visible' && status.value === 'live') refresh()
   }
 
   onMounted(() => {
-    connect()
+    refresh()
     document.addEventListener('visibilitychange', onVisible)
   })
   onBeforeUnmount(() => {
-    disposed = true
-    disconnect()
+    dispose()
     document.removeEventListener('visibilitychange', onVisible)
   })
 
-  return { status, view, online, error, busy, clockOffset, connect, act, leave }
+  return { status, view, online, error, busy, clockOffset, refresh, act, leave }
 }

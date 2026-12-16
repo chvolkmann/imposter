@@ -2,15 +2,11 @@
 import type { CategoryChoice } from '#shared/types/game'
 
 const code = normalizeCode(String(useRoute().params.code))
-const { status, view, online, error, busy, clockOffset, connect, act, leave } = useLobby(code)
+const { status, view, online, error, busy, clockOffset, refresh, act, leave } = useLobby(code)
 const now = useServerNow(clockOffset)
 const { name, save } = usePlayerName()
 
 const isOwner = computed(() => view.value?.ownerId === view.value?.you)
-const ownerGone = computed(() => {
-  const since = view.value?.ownerAwaySince
-  return since != null && now.value - since >= OWNER_AWAY_MS
-})
 
 async function chooseCategory(category: CategoryChoice) {
   const accepted = await act({ type: 'category', category })
@@ -37,7 +33,7 @@ async function join() {
   try {
     await $fetch(`/api/lobbies/${code}/join`, { method: 'POST', body: { name: name.value } })
     save()
-    await connect()
+    await refresh()
   }
   catch (e) {
     joinError.value = errorMessage(e)
@@ -50,7 +46,7 @@ async function join() {
 
 <template>
   <main v-if="status === 'loading'" class="screen centered">
-    <p class="note">{{ online ? 'Finding the lobby' : 'No connection. Trying again' }}</p>
+    <p class="note">{{ online ? 'Finding the lobby' : error }}</p>
   </main>
 
   <main v-else-if="status === 'missing' || status === 'removed'" class="screen centered">
@@ -84,7 +80,7 @@ async function join() {
 
     <p v-if="!online" class="banner" role="status">Connection lost. Reconnecting</p>
     <p v-else-if="error" class="banner" role="alert">{{ error }}</p>
-    <div v-else-if="ownerGone && !isOwner" class="banner" role="status">
+    <div v-else-if="view.ownerAway && !isOwner" class="banner" role="status">
       <span>The host is offline</span>
       <button type="button" class="text-button" :disabled="busy" @click="act({ type: 'claimOwner' })">Become host</button>
     </div>
